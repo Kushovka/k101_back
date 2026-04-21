@@ -1,0 +1,27 @@
+# syntax=docker/dockerfile:1
+# ============================================
+# Nginx with ModSecurity WAF
+# ============================================
+# Production-ready Nginx with OWASP ModSecurity Core Rule Set
+# Protects against OWASP Top 10 attacks
+# ============================================
+
+FROM owasp/modsecurity-crs:nginx-alpine
+
+# Create source dir expected by 90-copy-modsecurity-config.sh entrypoint script
+RUN mkdir -p /etc/nginx/modsecurity.d && touch /etc/nginx/modsecurity.d/empty.conf
+
+# Disable all OWASP CRS entrypoint scripts (configured statically)
+COPY --chmod=644 91-update-resolver.sh /docker-entrypoint.d/91-update-resolver.sh
+COPY --chmod=644 91-update-resolver.sh /docker-entrypoint.d/92-update-real_ip.sh
+COPY --chmod=644 91-update-resolver.sh /docker-entrypoint.d/93-update-proxy-ssl-config.sh
+COPY --chmod=644 91-update-resolver.sh /docker-entrypoint.d/94-activate-plugins.sh
+
+# Copy K101 custom WAF rules to nginx dir (avoids conflict with OWASP entrypoint)
+COPY modsecurity/k101-custom-rules.conf /etc/nginx/k101-custom-rules.conf
+
+WORKDIR /etc/nginx
+
+EXPOSE 80 443
+
+CMD ["nginx", "-g", "daemon off;"]

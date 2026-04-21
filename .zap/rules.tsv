@@ -1,0 +1,44 @@
+# OWASP ZAP Custom Rules for K101
+# Format: ID	THRESHOLD	[WARN|FAIL|IGNORE|INFO]
+# Reference: https://www.zaproxy.org/docs/alerts/
+
+# ============================================
+# High Priority Rules (FAIL on detection)
+# ============================================
+10202	FAIL	# SQL Injection
+40012	FAIL	# Cross Site Scripting (Reflected)
+40014	FAIL	# Cross Site Scripting (Persistent)
+40016	FAIL	# Cross Site Scripting (DOM Based)
+90019	FAIL	# Server Side Code Injection
+90020	FAIL	# Remote OS Command Injection
+10098	FAIL	# Cross-Domain Misconfiguration
+10045	FAIL	# Source Code Disclosure
+
+# ============================================
+# Medium Priority Rules (WARN)
+# ============================================
+10023	WARN	# Information Disclosure - Debug Error Messages
+10055	WARN	# CSP Header Not Set
+10096	WARN	# Timestamp Disclosure
+10109	WARN	# Modern Web Application (Information Leak)
+10021	WARN	# X-Content-Type-Options Header Missing
+10020	WARN	# X-Frame-Options Header Not Set
+10038	WARN	# Content Security Policy (CSP) Header Not Set
+
+# ============================================
+# Informational (INFO)
+# ============================================
+10049	INFO	# Non-Storable Content
+10105	INFO	# Weak Authentication Method
+
+# ============================================
+# Ignore (Known false positives)
+# ============================================
+# 10027	IGNORE	# Cookie Without Secure Flag (development only)
+# 10029	IGNORE	# Cookie Without HttpOnly Flag (development only)
+
+# ============================================
+# K101-specific exclusions
+# ============================================
+# Ignore health check endpoint
+# 10000	IGNORE	/health

@@ -1,0 +1,1259 @@
+# ============================================
+# K101 Production Configuration
+# ============================================
+# Server: 2x Intel Xeon Silver 4316 (40 cores/80 threads)
+# RAM: 125 GB
+# Storage: sda 14.6TB HDD RAID10 → /data | sdb 890GB RAID1 → / (system)
+# All data volumes → /data/k101/
+# ============================================
+
+services:
+  # ============================================
+  # Nginx Reverse Proxy (TLS termination)
+  # ============================================
+  nginx:
+    build:
+      context: ./nginx
+      dockerfile: Dockerfile.modsecurity
+    image: k101/nginx-modsecurity:latest
+    container_name: nginx
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf
+      - ./nginx/templates:/etc/nginx/templates:ro
+      - ./nginx/ssl:/etc/nginx/ssl:ro
+      - certbot_webroot:/var/www/certbot:ro
+      - modsec_logs:/var/log/nginx
+    environment:
+      - SERVER_DOMAIN=${SERVER_DOMAIN:-localhost}
+      # Only substitute SERVER_DOMAIN, leave Nginx $vars intact
+      - NGINX_ENVSUBST_FILTER=SERVER_DOMAIN
+      # ModSecurity settings
+      - MODSEC_RULE_ENGINE=On
+      - PARANOIA=1
+      - ANOMALY_INBOUND=5
+      - ANOMALY_OUTBOUND=4
+      - EXECUTING_PARANOIA=1
+    depends_on:
+      web_api:
+        condition: service_started
+      admin:
+        condition: service_started
+      user_front:
+        condition: service_started
+      admin_front:
+        condition: service_started
+    restart: always
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fk https://localhost/health || curl -f http://localhost/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: '2'
+        reservations:
+          memory: 64M
+    networks:
+      - frontend
+      - backend
+      - k101_shared
+
+  # ============================================
+  # Frontend containers (own nginx with try_files)
+  # ============================================
+  user_front:
+    image: localhost:5000/k101/user_front:latest
+    container_name: user_front
+    restart: always
+    networks:
+      - frontend
+
+  admin_front:
+    image: localhost:5000/k101/admin_front:latest
+    container_name: admin_front
+    restart: always
+    networks:
+      - frontend
+
+  # ============================================
+  # CORS Proxies (internal only — no external ports)
+  # ============================================
+  web_api_proxy:
+    build: ./app/cors_proxy
+    container_name: web_api_proxy
+    command: uvicorn web_api_proxy:app --host 0.0.0.0 --port 8100 --workers 2
+    environment:
+      - CORS_ORIGINS=${CORS_ORIGINS}
+    depends_on:
+      - web_api
+    restart: always
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: '1'
+        reservations:
+          memory: 128M
+    networks:
+      - backend
+
+  admin_proxy:
+    build: ./app/cors_proxy
+    container_name: admin_proxy
+    command: uvicorn admin_proxy:app --host 0.0.0.0 --port 8101 --workers 2
+    environment:
+      - CORS_ORIGINS=${CORS_ORIGINS}
+    depends_on:
+      - admin
+    restart: always
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: '1'
+        reservations:
+          memory: 128M
+    networks:
+      - backend
+
+  # ============================================
+  # Admin Panel
+  # ============================================
+  admin:
+    build:
+      context: ./app
+      dockerfile: admin/Dockerfile
+    depends_on:
+      gateway:
+        condition: service_healthy
+      opensearch:
+        condition: service_started
+    env_file:
+      - .env.production
+    environment:
+      - OPENSEARCH_HOST=opensearch
+      - OPENSEARCH_PORT=9200
+      - OPENSEARCH_USER=${OPENSEARCH_USER:-admin}
+      - OPENSEARCH_PASSWORD=${OPENSEARCH_PASSWORD:-admin}
+      - OPENSEARCH_USE_SSL=${OPENSEARCH_USE_SSL:-false}
+      - FRONTEND_URL=${FRONTEND_URL}
+    volumes:
+      - type: bind
+        source: /mnt
+        target: /mnt
+        bind:
+          propagation: shared
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    restart: always
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+          cpus: '4'
+        reservations:
+          memory: 512M
+    networks:
+      - backend
+
+  # ============================================
+  # API Gateway
+  # ============================================
+  gateway:
+    build:
+      context: ./app
+      dockerfile: gateway/Dockerfile
+    depends_on:
+      parser:
+        condition: service_healthy
+      opensearch:
+        condition: service_healthy
+    env_file:
+      - .env.production
+    environment:
+      - PARSER_URL=http://parser:8000
+      - OLLAMA_URL=http://ollama:11434
+      - LLM_MODEL=gemma3:4b
+      - OPENSEARCH_USE_SSL=${OPENSEARCH_USE_SSL:-false}
+    volumes:
+      - temp_data:/tmp
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    restart: always
+    logging:
+      driver: json-file
+      options:
+        max-size: "100m"
+        max-file: "5"
+    deploy:
+      resources:
+        limits:
+          memory: 4G
+          cpus: '8'
+        reservations:
+          memory: 1G
+    networks:
+      - backend
+
+  # ============================================
+  # Web API (JWT Auth + User Management)
+  # ============================================
+  web_api:
+    build: ./app/web_api
+    depends_on:
+      postgres:
+        condition: service_healthy
+      webapi_db_init:
+        condition: service_completed_successfully
+      webapi_migrations:
+        condition: service_completed_successfully
+      gateway:
+        condition: service_healthy
+      ollama:
+        condition: service_started
+      redis:
+        condition: service_healthy
+    env_file:
+      - .env.production
+    environment:
+      - DB_URL_ASYNC=postgresql+asyncpg://postgres:${POSTGRES_PASSWORD_ENCODED}@postgres:5432/k101_db
+      - GATEWAY_URL=http://gateway:8000
+      - OLLAMA_URL=http://ollama:11434
+      - LLM_MODEL=gemma3:4b
+      - REDIS_URL=redis://redis:6379/0
+      - OPENSEARCH_HOST=opensearch
+      - OPENSEARCH_PORT=9200
+      - OPENSEARCH_USER=${OPENSEARCH_USER:-admin}
+      - OPENSEARCH_PASSWORD=${OPENSEARCH_PASSWORD:-admin}
+      - OPENSEARCH_USE_SSL=${OPENSEARCH_USE_SSL:-false}
+      - FRONTEND_URL=${FRONTEND_URL}
+    volumes:
+      - type: bind
+        source: /mnt
+        target: /mnt
+        bind:
+          propagation: shared
+    restart: always
+    logging:
+      driver: json-file
+      options:
+        max-size: "100m"
+        max-file: "5"
+    deploy:
+      resources:
+        limits:
+          memory: 4G
+          cpus: '8'
+        reservations:
+          memory: 1G
+    networks:
+      - backend
+
+  # ============================================
+  # Parser Service (FastAPI)
+  # ============================================
+  parser:
+    build: ./app/parser
+    depends_on:
+      opensearch:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      opensearch_init:
+        condition: service_completed_successfully
+      entities_index_init:
+        condition: service_completed_successfully
+    env_file:
+      - .env.production
+    environment:
+      - REDIS_URL=redis://redis:6379/0
+      - OPENSEARCH_HOST=opensearch
+      - OPENSEARCH_PORT=9200
+      - OPENSEARCH_USER=${OPENSEARCH_USER:-admin}
+      - OPENSEARCH_PASSWORD=${OPENSEARCH_PASSWORD:-admin}
+      - OPENSEARCH_USE_SSL=${OPENSEARCH_USE_SSL:-false}
+      - DATABASE_URL=postgresql://postgres:${POSTGRES_PASSWORD_ENCODED}@postgres:5432/k101_db
+      - SSD_CACHE_DIR=/app/ssd_cache
+      - SKIP_DUPLICATES_IN_PARSED_FILES=True
+      - PARSE_ALL_ROWS=False
+    volumes:
+      - failed_files:/app/failed_files
+      - temp_data:/tmp
+      - ssd_cache:/app/ssd_cache
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=10)"]
+      interval: 30s
+      timeout: 15s
+      retries: 3
+      start_period: 90s
+    restart: always
+    command: uvicorn main:app --host 0.0.0.0 --port 8000 --workers 4
+    logging:
+      driver: json-file
+      options:
+        max-size: "100m"
+        max-file: "5"
+    deploy:
+      resources:
+        limits:
+          memory: 8G
+          cpus: '8'
+        reservations:
+          memory: 2G
+    networks:
+      - backend
+
+  # ============================================
+  # Init Services (one-time)
+  # ============================================
+  webapi_db_init:
+    build: ./app/web_api
+    command: python init_db.py
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - .env.production
+    environment:
+      - DB_URL_ASYNC=postgresql+asyncpg://postgres:${POSTGRES_PASSWORD_ENCODED}@postgres:5432/k101_db
+    restart: "no"
+    networks:
+      - backend
+
+  webapi_migrations:
+    build: ./app/web_api
+    command: python run_migrations.py
+    depends_on:
+      webapi_db_init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    env_file:
+      - .env.production
+    environment:
+      - DB_URL=postgresql://postgres:${POSTGRES_PASSWORD_ENCODED}@postgres:5432/k101_db
+      - DB_URL_ASYNC=postgresql+asyncpg://postgres:${POSTGRES_PASSWORD_ENCODED}@postgres:5432/k101_db
+    restart: "no"
+    networks:
+      - backend
+
+  opensearch_init:
+    build: ./app/parser
+    command: python init_opensearch.py
+    depends_on:
+      opensearch:
+        condition: service_healthy
+    env_file:
+      - .env.production
+    environment:
+      - OPENSEARCH_HOST=opensearch
+      - OPENSEARCH_PORT=9200
+      - OPENSEARCH_USER=${OPENSEARCH_USER:-admin}
+      - OPENSEARCH_PASSWORD=${OPENSEARCH_PASSWORD:-admin}
+      - OPENSEARCH_USE_SSL=${OPENSEARCH_USE_SSL:-false}
+    restart: "no"
+    networks:
+      - backend
+
+  entities_index_init:
+    build: ./app/parser
+    command: python init_entities_index.py
+    depends_on:
+      opensearch:
+        condition: service_healthy
+      opensearch_init:
+        condition: service_completed_successfully
+    env_file:
+      - .env.production
+    environment:
+      - OPENSEARCH_HOST=opensearch
+      - OPENSEARCH_PORT=9200
+      - OPENSEARCH_USER=${OPENSEARCH_USER:-admin}
+      - OPENSEARCH_PASSWORD=${OPENSEARCH_PASSWORD:-admin}
+      - OPENSEARCH_USE_SSL=${OPENSEARCH_USE_SSL:-false}
+    restart: "no"
+    networks:
+      - backend
+
+  # ============================================
+  # Celery Workers (PRODUCTION: Multiple workers)
+  # ============================================
+  # Primary worker pool (16 workers for parsing)
+  celery_worker_primary:
+    build:
+      context: ./app/parser
+      dockerfile: Dockerfile.celery
+    env_file:
+      - .env.production
+    environment:
+      - REDIS_URL=redis://redis:6379/0
+      - OPENSEARCH_HOST=opensearch
+      - OPENSEARCH_PORT=9200
+      - OPENSEARCH_USER=${OPENSEARCH_USER:-admin}
+      - OPENSEARCH_PASSWORD=${OPENSEARCH_PASSWORD:-admin}
+      - OPENSEARCH_USE_SSL=${OPENSEARCH_USE_SSL:-false}
+      - DATABASE_URL=postgresql://postgres:${POSTGRES_PASSWORD_ENCODED}@postgres:5432/k101_db
+      - SSD_CACHE_DIR=/app/ssd_cache
+      - SKIP_DUPLICATES_IN_PARSED_FILES=True
+      - PARSE_ALL_ROWS=False
+      - AUTO_EXTRACT_ENTITIES=False
+      - AUTO_CLASSIFY_FILES=false
+      - CLASSIFICATION_TIMEOUT=60
+      - CELERY_WORKER_CONCURRENCY=16
+      - BULK_BATCH_SIZE=10000
+      - SSD_CACHE_DISK_THRESHOLD_PCT=90
+      - C_FORCE_ROOT=true
+    volumes:
+      - failed_files:/app/failed_files
+      - temp_data:/tmp
+      - ssd_cache:/app/ssd_cache
+    depends_on:
+      redis:
+        condition: service_healthy
+      opensearch:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      opensearch_init:
+        condition: service_completed_successfully
+      entities_index_init:
+        condition: service_completed_successfully
+    restart: always
+    logging:
+      driver: json-file
+      options:
+        max-size: "200m"
+        max-file: "5"
+    deploy:
+      resources:
+        limits:
+          memory: 32G
+          cpus: '20'
+        reservations:
+          memory: 8G
+    networks:
+      - backend
+
+  # Secondary worker pool (8 workers for entity extraction)
+  celery_worker_secondary:
+    build:
+      context: ./app/parser
+      dockerfile: Dockerfile.celery
+    env_file:
+      - .env.production
+    environment:
+      - REDIS_URL=redis://redis:6379/0
+      - OPENSEARCH_HOST=opensearch
+      - OPENSEARCH_PORT=9200
+      - OPENSEARCH_USER=${OPENSEARCH_USER:-admin}
+      - OPENSEARCH_PASSWORD=${OPENSEARCH_PASSWORD:-admin}
+      - OPENSEARCH_USE_SSL=${OPENSEARCH_USE_SSL:-false}
+      - DATABASE_URL=postgresql://postgres:${POSTGRES_PASSWORD_ENCODED}@postgres:5432/k101_db
+      - SSD_CACHE_DIR=/app/ssd_cache
+      - SKIP_DUPLICATES_IN_PARSED_FILES=True
+      - PARSE_ALL_ROWS=False
+      - AUTO_EXTRACT_ENTITIES=True
+      - AUTO_CLASSIFY_FILES=false
+      - CLASSIFICATION_TIMEOUT=60
+      - OLLAMA_URL=http://ollama2:11434
+      - CELERY_WORKER_CONCURRENCY=8
+      - BULK_BATCH_SIZE=10000
+      - SSD_CACHE_DISK_THRESHOLD_PCT=90
+      - C_FORCE_ROOT=true
+    volumes:
+      - failed_files:/app/failed_files
+      - temp_data:/tmp
+      - ssd_cache:/app/ssd_cache
+    depends_on:
+      redis:
+        condition: service_healthy
+      opensearch:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      celery_worker_primary:
+        condition: service_started
+    restart: always
+    logging:
+      driver: json-file
+      options:
+        max-size: "200m"
+        max-file: "5"
+    deploy:
+      resources:
+        limits:
+          memory: 16G
+          cpus: '10'
+        reservations:
+          memory: 4G
+    networks:
+      - backend
+
+  # ============================================
+  # Auto Import Service
+  # ============================================
+  auto_import:
+    build: ./app/parser
+    command: python /app/auto_import_service.py --interval 60
+    env_file:
+      - .env.production
+    environment:
+      - MINIO_URL=http://minio:9000
+      - MINIO_ACCESS_KEY=${MINIO_ACCESS_KEY}
+      - MINIO_SECRET_KEY=${MINIO_SECRET_KEY}
+      - MINIO_BUCKET=raw-files
+      - DATABASE_URL=postgresql://postgres:${POSTGRES_PASSWORD_ENCODED}@postgres:5432/k101_db
+      - REDIS_URL=redis://redis:6379/0
+      - OPENSEARCH_HOST=opensearch
+      - OPENSEARCH_PORT=9200
+      - OPENSEARCH_USER=${OPENSEARCH_USER:-admin}
+      - OPENSEARCH_PASSWORD=${OPENSEARCH_PASSWORD:-admin}
+      - OPENSEARCH_USE_SSL=${OPENSEARCH_USE_SSL:-false}
+      - AUTO_IMPORT_INTERVAL=60
+      - AUTO_IMPORT_PREFIX=
+    depends_on:
+      minio:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      parser:
+        condition: service_healthy
+    restart: always
+    profiles:
+      - auto-import
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+          cpus: '2'
+        reservations:
+          memory: 256M
+    networks:
+      - backend
+
+  # ============================================
+  # Redis (Celery broker + cache)
+  # PRODUCTION: Optimized for high throughput
+  # ============================================
+  redis:
+    image: redis:7-alpine
+    container_name: redis
+    # No external ports — accessible only within Docker network
+    volumes:
+      - redis_data:/data
+      - ./redis.production.conf:/usr/local/etc/redis/redis.conf:ro
+    command: redis-server /usr/local/etc/redis/redis.conf
+    restart: always
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          memory: 6G
+          cpus: '4'
+        reservations:
+          memory: 2G
+    sysctls:
+      - net.core.somaxconn=65535
+    networks:
+      - backend
+
+  # ============================================
+  # OpenSearch (PRODUCTION: 32GB heap, optimized)
+  # ============================================
+  opensearch:
+    image: opensearchproject/opensearch:2.11.1
+    container_name: opensearch
+    restart: always
+    env_file:
+      - .env.production
+    environment:
+      # Cluster settings
+      - discovery.type=single-node
+      - cluster.name=k101-production
+      - node.name=opensearch-node1
+
+      # JVM heap: 26GB (~65% of container limit, rest for OS cache + JVM overhead)
+      - OPENSEARCH_JAVA_OPTS=-Xms26g -Xmx26g -XX:+UseG1GC -XX:G1HeapRegionSize=32m -XX:+ParallelRefProcEnabled
+
+      # Security plugin enabled — uses demo certificates
+      # Default credentials: admin/admin (CHANGE after first deploy!)
+      # To change password: docker exec opensearch bash -c
+      #   "/usr/share/opensearch/plugins/opensearch-security/tools/hash.sh -p NEW_PASSWORD"
+      # Then update internal_users.yml and run securityadmin.sh
+
+      # Data paths (SSD primary + HDD secondary)
+      - path.data=/usr/share/opensearch/data
+      - path.repo=/usr/share/opensearch/snapshots
+
+      # Circuit breakers (prevent OOM)
+      - indices.breaker.total.limit=85%
+      - indices.breaker.request.limit=50%
+      - indices.breaker.fielddata.limit=40%
+
+      # Query settings
+      - indices.query.bool.max_clause_count=8192
+
+      # Index buffer (for fast indexing)
+      - indices.memory.index_buffer_size=25%
+
+      # Thread pools (optimized for 40 cores)
+      - thread_pool.write.queue_size=2000
+      - thread_pool.write.size=20
+      - thread_pool.search.queue_size=2000
+      - thread_pool.search.size=30
+
+      # Bulk settings
+      - action.destructive_requires_name=true
+
+      # Recovery settings (fast recovery on restart)
+      - indices.recovery.max_bytes_per_sec=500mb
+      - cluster.routing.allocation.node_concurrent_recoveries=4
+
+      # Shards per node limit
+      - cluster.max_shards_per_node=5000
+
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      nofile:
+        soft: 262144
+        hard: 262144
+    deploy:
+      resources:
+        limits:
+          memory: 40G
+          cpus: '30'
+        reservations:
+          memory: 28G
+    # No external ports — accessible only within Docker network
+    volumes:
+      - opensearch_data:/usr/share/opensearch/data
+      - opensearch_snapshots:/usr/share/opensearch/snapshots
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fk -u ${OPENSEARCH_USER:-admin}:${OPENSEARCH_PASSWORD:-admin} 'https://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s' || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 120s
+    networks:
+      - backend
+
+  # ============================================
+  # OpenSearch Dashboards
+  # ============================================
+  opensearch-dashboards:
+    image: opensearchproject/opensearch-dashboards:2.11.1
+    container_name: opensearch-dashboards
+    restart: always
+    # No external ports — accessible only within Docker network
+    # Access via SSH tunnel: ssh -L 5601:localhost:5601 user@server
+    environment:
+      OPENSEARCH_HOSTS: '["https://opensearch:9200"]'
+      opensearch.ssl.verificationMode: 'none'
+      opensearch.username: '${OPENSEARCH_USER:-admin}'
+      opensearch.password: '${OPENSEARCH_PASSWORD:-admin}'
+    depends_on:
+      opensearch:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+          cpus: '2'
+        reservations:
+          memory: 512M
+    networks:
+      - backend
+
+  # ============================================
+  # PostgreSQL (PRODUCTION: Optimized for 125GB RAM)
+  # ============================================
+  postgres:
+    image: postgres:16-alpine
+    container_name: postgres
+    restart: always
+    environment:
+      POSTGRES_DB: k101_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    # No external ports — accessible only within Docker network
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./postgres.production.conf:/etc/postgresql/postgresql.conf:ro
+    command: postgres -c config_file=/etc/postgresql/postgresql.conf
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d k101_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          memory: 14G
+          cpus: '8'
+        reservations:
+          memory: 4G
+    shm_size: 2g
+    networks:
+      - backend
+
+  # ============================================
+  # Ollama LLM Server (CPU-only — no GPU on this server)
+  # gemma3:4b model uses ~3.5GB weights + ~1.6GB KV cache (num_ctx=32768) + runtime ~= 6.5GB total
+  # Primary instance — used by celery_worker_primary
+  # ============================================
+  ollama:
+    image: ollama/ollama:latest
+    container_name: ollama
+    environment:
+      - OLLAMA_HOST=0.0.0.0
+      - OLLAMA_PORT=11434
+      - OLLAMA_NUM_PARALLEL=2
+      - OLLAMA_MAX_LOADED_MODELS=1
+    # No external ports — accessible only within Docker network
+    volumes:
+      - ollama_models:/root/.ollama/models
+    deploy:
+      resources:
+        limits:
+          memory: 10G
+          cpus: '8'
+        reservations:
+          memory: 5G
+    restart: always
+    networks:
+      - backend
+
+  # Secondary Ollama instance — used by celery_worker_secondary
+  # Shares the same model volume (no extra disk usage)
+  ollama2:
+    image: ollama/ollama:latest
+    container_name: ollama2
+    environment:
+      - OLLAMA_HOST=0.0.0.0
+      - OLLAMA_PORT=11434
+      - OLLAMA_NUM_PARALLEL=2
+      - OLLAMA_MAX_LOADED_MODELS=1
+    volumes:
+      - ollama_models:/root/.ollama/models
+    deploy:
+      resources:
+        limits:
+          memory: 10G
+          cpus: '8'
+        reservations:
+          memory: 5G
+    restart: always
+    networks:
+      - backend
+
+  # ============================================
+  # MinIO (S3 Storage on HDD RAID)
+  # ============================================
+  minio:
+    image: minio/minio:latest
+    container_name: minio
+    # No external ports — accessible only within Docker network
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY}
+      MINIO_DOMAIN: minio
+      # Performance tuning for HDD
+      MINIO_API_REQUESTS_MAX: 1000
+      MINIO_API_REQUESTS_DEADLINE: 10s
+    volumes:
+      - minio_data:/data
+    command: server /data --console-address ":9001"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+    restart: always
+    deploy:
+      resources:
+        limits:
+          memory: 4G
+          cpus: '4'
+        reservations:
+          memory: 1G
+    networks:
+      - backend
+
+  # ============================================
+  # Telegram Bot
+  # ============================================
+  telegram_bot:
+    build: ./app/telegram_bot
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # No external ports — accessible only within Docker network
+    env_file:
+      - .env.production
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://postgres:${POSTGRES_PASSWORD_ENCODED}@postgres:5432/k101_db
+      - INTERNAL_API_PORT=8001
+      - PROXY_URL=${PROXY_URL:-}
+    restart: always
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+          cpus: '2'
+        reservations:
+          memory: 256M
+    networks:
+      - backend
+
+  # ============================================
+  # MONITORING STACK
+  # ============================================
+
+  # Prometheus (metrics collection)
+  prometheus:
+    image: prom/prometheus:v2.48.0
+    container_name: prometheus
+    restart: always
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus_data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--storage.tsdb.retention.time=30d'
+      - '--web.console.libraries=/usr/share/prometheus/console_libraries'
+      - '--web.console.templates=/usr/share/prometheus/consoles'
+      - '--web.enable-lifecycle'
+    # Access via SSH tunnel: ssh -L 9090:localhost:9090 user@server
+    # Or expose: ports: - "9090:9090" (only for setup, remove in production)
+    deploy:
+      resources:
+        limits:
+          memory: 4G
+          cpus: '4'
+        reservations:
+          memory: 1G
+    networks:
+      - backend
+      - monitoring
+
+  # Grafana (visualization)
+  grafana:
+    image: grafana/grafana:10.2.2
+    container_name: grafana
+    restart: always
+    depends_on:
+      - prometheus
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_PASSWORD:-admin}
+      - GF_USERS_ALLOW_SIGN_UP=false
+      - GF_SERVER_ROOT_URL=https://${SERVER_DOMAIN}/grafana/
+      - GF_SERVER_SERVE_FROM_SUB_PATH=true
+      - GF_INSTALL_PLUGINS=grafana-piechart-panel
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./monitoring/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./monitoring/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+    # Access via Nginx reverse proxy at /grafana/
+    # Or SSH tunnel: ssh -L 3000:localhost:3000 user@server
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+          cpus: '2'
+        reservations:
+          memory: 256M
+    networks:
+      - backend
+      - monitoring
+
+  # Node Exporter (system metrics)
+  node-exporter:
+    image: prom/node-exporter:v1.7.0
+    container_name: node-exporter
+    restart: always
+    command:
+      - '--path.procfs=/host/proc'
+      - '--path.sysfs=/host/sys'
+      - '--path.rootfs=/rootfs'
+      - '--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)'
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/rootfs:ro
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: '0.5'
+    networks:
+      - monitoring
+
+  # cAdvisor (container metrics)
+  cadvisor:
+    image: gcr.io/cadvisor/cadvisor:v0.47.2
+    container_name: cadvisor
+    restart: always
+    privileged: true
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+      - /dev/disk/:/dev/disk:ro
+    devices:
+      - /dev/kmsg
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: '1'
+    networks:
+      - monitoring
+
+  # PostgreSQL Exporter
+  postgres-exporter:
+    image: prometheuscommunity/postgres-exporter:v0.15.0
+    container_name: postgres-exporter
+    restart: always
+    environment:
+      DATA_SOURCE_NAME: "postgresql://postgres:${POSTGRES_PASSWORD_ENCODED}@postgres:5432/k101_db?sslmode=disable"
+    depends_on:
+      - postgres
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: '0.5'
+    networks:
+      - backend
+      - monitoring
+
+  # Redis Exporter
+  redis-exporter:
+    image: oliver006/redis_exporter:v1.55.0
+    container_name: redis-exporter
+    restart: always
+    environment:
+      REDIS_ADDR: "redis:6379"
+    depends_on:
+      - redis
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: '0.5'
+    networks:
+      - backend
+      - monitoring
+
+  # OpenSearch Exporter
+  opensearch-exporter:
+    image: prometheuscommunity/elasticsearch-exporter:v1.6.0
+    container_name: opensearch-exporter
+    restart: always
+    command:
+      - '--es.uri=https://${OPENSEARCH_USER:-admin}:${OPENSEARCH_PASSWORD:-admin}@opensearch:9200'
+      - '--es.all'
+      - '--es.indices'
+      - '--es.cluster_settings'
+      - '--es.ssl-skip-verify'
+    depends_on:
+      - opensearch
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: '1'
+    networks:
+      - backend
+      - monitoring
+
+  # Celery Exporter (custom)
+  celery-exporter:
+    build:
+      context: ./monitoring/exporters
+      dockerfile: Dockerfile
+    container_name: celery-exporter
+    restart: always
+    environment:
+      - REDIS_URL=redis://redis:6379/0
+      - EXPORTER_PORT=9808
+      - SCRAPE_INTERVAL=15
+    depends_on:
+      - redis
+      - celery_worker_primary
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: '0.5'
+    networks:
+      - backend
+      - monitoring
+
+  # Nginx Exporter
+  nginx-exporter:
+    image: nginx/nginx-prometheus-exporter:0.11.0
+    container_name: nginx-exporter
+    restart: always
+    command:
+      - '-nginx.scrape-uri=http://nginx:80/stub_status'
+    depends_on:
+      - nginx
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+          cpus: '0.25'
+    networks:
+      - frontend
+      - monitoring
+
+  # Alertmanager (alert routing)
+  alertmanager:
+    image: prom/alertmanager:v0.26.0
+    container_name: alertmanager
+    restart: always
+    volumes:
+      - ./monitoring/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanager_data:/alertmanager
+    command:
+      - '--config.file=/etc/alertmanager/alertmanager.yml'
+      - '--storage.path=/alertmanager'
+    # Access via SSH tunnel: ssh -L 9093:localhost:9093 user@server
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: '0.5'
+    networks:
+      - monitoring
+
+  # ============================================
+  # Loki (Centralized Logging)
+  # ============================================
+  loki:
+    image: grafana/loki:2.9.3
+    container_name: loki
+    command: -config.file=/etc/loki/loki-config.yaml
+    volumes:
+      - ./monitoring/loki/loki-config.yaml:/etc/loki/loki-config.yaml:ro
+      - loki_data:/loki
+    restart: always
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:3100/ready || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+          cpus: '2'
+        reservations:
+          memory: 256M
+    networks:
+      - monitoring
+
+  # Promtail (Log Collector)
+  promtail:
+    image: grafana/promtail:2.9.3
+    container_name: promtail
+    command: -config.file=/etc/promtail/promtail-config.yaml
+    volumes:
+      - ./monitoring/loki/promtail-config.yaml:/etc/promtail/promtail-config.yaml:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - /var/log:/var/log:ro
+    restart: always
+    depends_on:
+      - loki
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: '1'
+        reservations:
+          memory: 128M
+    networks:
+      - monitoring
+
+  # ============================================
+  # Certbot (Let's Encrypt SSL Automation)
+  # ============================================
+  certbot:
+    image: certbot/certbot:latest
+    container_name: certbot
+    volumes:
+      - certbot_certs:/etc/letsencrypt
+      - certbot_webroot:/var/www/certbot
+      - ./nginx/ssl:/etc/nginx/ssl
+    entrypoint: "/bin/sh -c 'trap exit TERM; while :; do certbot renew --webroot -w /var/www/certbot --quiet --deploy-hook \"ln -sf /etc/letsencrypt/live/${SERVER_DOMAIN}/fullchain.pem /etc/nginx/ssl/fullchain.pem && ln -sf /etc/letsencrypt/live/${SERVER_DOMAIN}/privkey.pem /etc/nginx/ssl/privkey.pem\"; sleep 12h & wait $${!}; done;'"
+    restart: always
+    depends_on:
+      - nginx
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: '0.5'
+    networks:
+      - frontend
+
+  # ============================================
+  # Local Docker Registry
+  # ============================================
+  registry:
+    image: registry:2
+    container_name: registry
+    restart: always
+    ports:
+      - "5000:5000"
+    volumes:
+      - registry_data:/var/lib/registry
+    networks:
+      - frontend
+
+# ============================================
+# VOLUMES - Production Storage Layout
+# ============================================
+# sda 14.6TB HDD RAID10 → /data
+# All k101 data under /data/k101/
+#
+# Before first deploy, create directories:
+#   sudo mkdir -p /data/k101/{opensearch_data,ssd_cache,pg_data,redis_data}
+#   sudo mkdir -p /data/k101/{minio_data,opensearch_snapshots,temp_data,failed_files,ollama_models}
+#   sudo chown -R 1000:1000 /data/k101/opensearch_data  # OpenSearch needs uid 1000
+# ============================================
+volumes:
+  registry_data:
+  opensearch_data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /data/k101/opensearch_data
+
+  # ssd_cache → SSD (sdc1 879GB → /tempdata)
+  # Before first deploy: sudo mkdir -p /tempdata/k101/ssd_cache
+  ssd_cache:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /tempdata/k101/ssd_cache
+
+  pg_data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /data/k101/pg_data
+
+  redis_data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /data/k101/redis_data
+
+  minio_data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /data/k101/minio_data
+
+  opensearch_snapshots:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /data/k101/opensearch_snapshots
+
+  temp_data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /data/k101/temp_data
+
+  failed_files:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /data/k101/failed_files
+
+  ollama_models:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /data/k101/ollama_models
+
+  # Certbot webroot and certificates for Let's Encrypt
+  certbot_webroot:
+  certbot_certs:
+
+  # ModSecurity audit logs
+  modsec_logs:
+
+  # Monitoring data
+  prometheus_data:
+  grafana_data:
+  alertmanager_data:
+  loki_data:
+
+# ============================================
+# Networks — frontend (Nginx only) + backend (all services) + monitoring
+# ============================================
+# Only Nginx is on both networks.
+# External traffic: Internet → Nginx (frontend) → services (backend)
+# Internal services cannot be reached from outside Docker.
+# Monitoring network: isolated network for metrics collection
+# ============================================
+networks:
+  frontend:
+    driver: bridge
+    driver_opts:
+      com.docker.network.driver.mtu: 1500
+  backend:
+    driver: bridge
+    driver_opts:
+      com.docker.network.driver.mtu: 1500
+  monitoring:
+    driver: bridge
+    internal: true
+    driver_opts:
+      com.docker.network.driver.mtu: 1500
+  k101_shared:
+    external: true

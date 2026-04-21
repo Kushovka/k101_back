@@ -1,0 +1,155 @@
+{
+  "dashboard": {
+    "id": null,
+    "uid": "k101-opensearch",
+    "title": "K101 OpenSearch Metrics",
+    "tags": ["k101", "opensearch"],
+    "timezone": "browser",
+    "schemaVersion": 16,
+    "version": 0,
+    "refresh": "30s",
+    "panels": [
+      {
+        "id": 1,
+        "gridPos": {"h": 4, "w": 8, "x": 0, "y": 0},
+        "type": "singlestat",
+        "title": "Cluster Health",
+        "targets": [
+          {
+            "expr": "elasticsearch_cluster_health_status{color=\"green\"}",
+            "refId": "A"
+          }
+        ],
+        "valueName": "current",
+        "valueMaps": [
+          {"value": "1", "text": "GREEN"},
+          {"value": "0", "text": "NOT GREEN"}
+        ],
+        "colorBackground": true,
+        "colors": ["#d44a3a", "#e0b400", "#299c46"],
+        "thresholds": "0,1"
+      },
+      {
+        "id": 2,
+        "gridPos": {"h": 4, "w": 8, "x": 8, "y": 0},
+        "type": "singlestat",
+        "title": "Total Documents",
+        "targets": [
+          {
+            "expr": "elasticsearch_indices_docs_total",
+            "refId": "A"
+          }
+        ],
+        "format": "short"
+      },
+      {
+        "id": 3,
+        "gridPos": {"h": 4, "w": 8, "x": 16, "y": 0},
+        "type": "singlestat",
+        "title": "Index Size",
+        "targets": [
+          {
+            "expr": "elasticsearch_indices_store_size_bytes_total",
+            "refId": "A"
+          }
+        ],
+        "format": "bytes"
+      },
+      {
+        "id": 4,
+        "gridPos": {"h": 8, "w": 12, "x": 0, "y": 4},
+        "type": "graph",
+        "title": "Indexing Rate",
+        "targets": [
+          {
+            "expr": "rate(elasticsearch_indices_indexing_index_total[5m])",
+            "legendFormat": "Indexing Rate (docs/sec)",
+            "refId": "A"
+          }
+        ],
+        "yaxes": [
+          {"format": "ops"}
+        ]
+      },
+      {
+        "id": 5,
+        "gridPos": {"h": 8, "w": 12, "x": 12, "y": 4},
+        "type": "graph",
+        "title": "Search Rate",
+        "targets": [
+          {
+            "expr": "rate(elasticsearch_indices_search_query_total[5m])",
+            "legendFormat": "Search Rate (queries/sec)",
+            "refId": "A"
+          }
+        ],
+        "yaxes": [
+          {"format": "ops"}
+        ]
+      },
+      {
+        "id": 6,
+        "gridPos": {"h": 8, "w": 12, "x": 0, "y": 12},
+        "type": "graph",
+        "title": "JVM Heap Usage",
+        "targets": [
+          {
+            "expr": "elasticsearch_jvm_memory_used_bytes{area=\"heap\"} / elasticsearch_jvm_memory_max_bytes{area=\"heap\"} * 100",
+            "legendFormat": "Heap Used %",
+            "refId": "A"
+          }
+        ],
+        "yaxes": [
+          {"format": "percent", "max": 100, "min": 0}
+        ],
+        "alert": {
+          "conditions": [
+            {
+              "evaluator": {"params": [90], "type": "gt"},
+              "query": {"params": ["A", "5m", "now"]},
+              "type": "query"
+            }
+          ],
+          "name": "High JVM Heap Alert"
+        }
+      },
+      {
+        "id": 7,
+        "gridPos": {"h": 8, "w": 12, "x": 12, "y": 12},
+        "type": "graph",
+        "title": "GC Duration",
+        "targets": [
+          {
+            "expr": "rate(elasticsearch_jvm_gc_collection_seconds_sum[5m])",
+            "legendFormat": "GC Duration",
+            "refId": "A"
+          }
+        ],
+        "yaxes": [
+          {"format": "s"}
+        ]
+      },
+      {
+        "id": 8,
+        "gridPos": {"h": 8, "w": 24, "x": 0, "y": 20},
+        "type": "graph",
+        "title": "Query Latency (p95)",
+        "targets": [
+          {
+            "expr": "histogram_quantile(0.95, rate(elasticsearch_indices_search_query_time_seconds_bucket[5m]))",
+            "legendFormat": "p95 Query Time",
+            "refId": "A"
+          },
+          {
+            "expr": "histogram_quantile(0.99, rate(elasticsearch_indices_search_query_time_seconds_bucket[5m]))",
+            "legendFormat": "p99 Query Time",
+            "refId": "B"
+          }
+        ],
+        "yaxes": [
+          {"format": "s"}
+        ]
+      }
+    ]
+  }
+}

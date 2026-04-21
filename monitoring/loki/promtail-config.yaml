@@ -1,0 +1,66 @@
+server:
+  http_listen_port: 9080
+  grpc_listen_port: 0
+
+positions:
+  filename: /tmp/positions.yaml
+
+clients:
+  - url: http://loki:3100/loki/api/v1/push
+
+scrape_configs:
+  # Docker container logs
+  - job_name: docker
+    docker_sd_configs:
+      - host: unix:///var/run/docker.sock
+        refresh_interval: 5s
+    relabel_configs:
+      # Container name
+      - source_labels: ['__meta_docker_container_name']
+        regex: '/(.*)'
+        target_label: 'container'
+      # Container image
+      - source_labels: ['__meta_docker_container_label_com_docker_compose_service']
+        target_label: 'service'
+      # Project name
+      - source_labels: ['__meta_docker_container_label_com_docker_compose_project']
+        target_label: 'project'
+      # Add labels for filtering
+      - source_labels: ['__meta_docker_container_label_com_docker_compose_service']
+        regex: '(web_api|gateway|parser|admin|celery.*)'
+        action: keep
+    pipeline_stages:
+      # Parse JSON logs
+      - json:
+          expressions:
+            level: level
+            message: message
+            timestamp: timestamp
+      # Add labels
+      - labels:
+          level:
+      # Parse log levels
+      - match:
+          selector: '{level=~"ERROR|error"}'
+          stages:
+            - labels:
+                severity: error
+      - match:
+          selector: '{level=~"WARNING|warning|WARN|warn"}'
+          stages:
+            - labels:
+                severity: warning
+      - match:
+          selector: '{level=~"INFO|info"}'
+          stages:
+            - labels:
+                severity: info
+
+  # System logs (optional)
+  - job_name: system
+    static_configs:
+      - targets:
+          - localhost
+        labels:
+          job: varlogs
+          __path__: /var/log/*log

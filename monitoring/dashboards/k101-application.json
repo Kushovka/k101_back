@@ -1,0 +1,196 @@
+{
+  "dashboard": {
+    "id": null,
+    "uid": "k101-app",
+    "title": "K101 Application Metrics",
+    "tags": ["k101", "application", "api", "celery"],
+    "timezone": "browser",
+    "schemaVersion": 16,
+    "version": 0,
+    "refresh": "30s",
+    "panels": [
+      {
+        "id": 1,
+        "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0},
+        "type": "graph",
+        "title": "API Request Rate",
+        "targets": [
+          {
+            "expr": "sum(rate(http_requests_total{service=\"web_api\"}[5m])) by (method, path)",
+            "legendFormat": "{{method}} {{path}}",
+            "refId": "A"
+          }
+        ],
+        "yaxes": [
+          {"format": "reqps"}
+        ]
+      },
+      {
+        "id": 2,
+        "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0},
+        "type": "graph",
+        "title": "API Error Rate",
+        "targets": [
+          {
+            "expr": "sum(rate(http_requests_total{service=\"web_api\",status=~\"5..\"}[5m])) / sum(rate(http_requests_total{service=\"web_api\"}[5m])) * 100",
+            "legendFormat": "Error Rate %",
+            "refId": "A"
+          }
+        ],
+        "yaxes": [
+          {"format": "percent", "max": 10, "min": 0}
+        ],
+        "alert": {
+          "conditions": [
+            {
+              "evaluator": {"params": [5], "type": "gt"},
+              "query": {"params": ["A", "5m", "now"]},
+              "type": "query"
+            }
+          ],
+          "name": "High Error Rate"
+        }
+      },
+      {
+        "id": 3,
+        "gridPos": {"h": 8, "w": 24, "x": 0, "y": 8},
+        "type": "graph",
+        "title": "API Response Time (Percentiles)",
+        "targets": [
+          {
+            "expr": "histogram_quantile(0.50, sum(rate(http_request_duration_seconds_bucket{service=\"web_api\"}[5m])) by (le))",
+            "legendFormat": "p50",
+            "refId": "A"
+          },
+          {
+            "expr": "histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket{service=\"web_api\"}[5m])) by (le))",
+            "legendFormat": "p95",
+            "refId": "B"
+          },
+          {
+            "expr": "histogram_quantile(0.99, sum(rate(http_request_duration_seconds_bucket{service=\"web_api\"}[5m])) by (le))",
+            "legendFormat": "p99",
+            "refId": "C"
+          }
+        ],
+        "yaxes": [
+          {"format": "s"}
+        ]
+      },
+      {
+        "id": 4,
+        "gridPos": {"h": 4, "w": 6, "x": 0, "y": 16},
+        "type": "singlestat",
+        "title": "Active Celery Workers",
+        "targets": [
+          {
+            "expr": "celery_workers",
+            "refId": "A"
+          }
+        ],
+        "valueName": "current",
+        "colorBackground": true,
+        "colors": ["#d44a3a", "#e0b400", "#299c46"],
+        "thresholds": "1,2"
+      },
+      {
+        "id": 5,
+        "gridPos": {"h": 4, "w": 6, "x": 6, "y": 16},
+        "type": "singlestat",
+        "title": "Celery Queue Length",
+        "targets": [
+          {
+            "expr": "celery_queue_length",
+            "refId": "A"
+          }
+        ],
+        "valueName": "current",
+        "colorBackground": true,
+        "colors": ["#299c46", "#e0b400", "#d44a3a"],
+        "thresholds": "500,1000"
+      },
+      {
+        "id": 6,
+        "gridPos": {"h": 4, "w": 6, "x": 12, "y": 16},
+        "type": "singlestat",
+        "title": "Tasks Processing",
+        "targets": [
+          {
+            "expr": "sum(celery_tasks_active)",
+            "refId": "A"
+          }
+        ],
+        "valueName": "current"
+      },
+      {
+        "id": 7,
+        "gridPos": {"h": 4, "w": 6, "x": 18, "y": 16},
+        "type": "singlestat",
+        "title": "Task Success Rate",
+        "targets": [
+          {
+            "expr": "sum(rate(celery_task_succeeded_total[5m])) / sum(rate(celery_task_total[5m])) * 100",
+            "refId": "A"
+          }
+        ],
+        "format": "percent",
+        "colorBackground": true,
+        "colors": ["#d44a3a", "#e0b400", "#299c46"],
+        "thresholds": "80,95"
+      },
+      {
+        "id": 8,
+        "gridPos": {"h": 8, "w": 12, "x": 0, "y": 20},
+        "type": "graph",
+        "title": "Celery Task Rate",
+        "targets": [
+          {
+            "expr": "sum(rate(celery_task_total[5m])) by (task)",
+            "legendFormat": "{{task}}",
+            "refId": "A"
+          }
+        ],
+        "yaxes": [
+          {"format": "ops"}
+        ]
+      },
+      {
+        "id": 9,
+        "gridPos": {"h": 8, "w": 12, "x": 12, "y": 20},
+        "type": "graph",
+        "title": "Celery Task Duration (p95)",
+        "targets": [
+          {
+            "expr": "histogram_quantile(0.95, sum(rate(celery_task_runtime_seconds_bucket[5m])) by (le, task))",
+            "legendFormat": "{{task}}",
+            "refId": "A"
+          }
+        ],
+        "yaxes": [
+          {"format": "s"}
+        ]
+      },
+      {
+        "id": 10,
+        "gridPos": {"h": 8, "w": 24, "x": 0, "y": 28},
+        "type": "graph",
+        "title": "Database Connections",
+        "targets": [
+          {
+            "expr": "pg_stat_activity_count",
+            "legendFormat": "Active Connections",
+            "refId": "A"
+          },
+          {
+            "expr": "pg_settings_max_connections",
+            "legendFormat": "Max Connections",
+            "refId": "B"
+          }
+        ],
+        "yaxes": [
+          {"format": "short"}
+        ]
+      }
+    ]
+  }
+}

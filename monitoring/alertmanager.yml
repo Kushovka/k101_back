@@ -1,0 +1,80 @@
+# ============================================
+# K101 Alertmanager Configuration
+# ============================================
+
+global:
+  resolve_timeout: 5m
+  # SMTP settings (optional - configure for email alerts)
+  # smtp_smarthost: 'smtp.gmail.com:587'
+  # smtp_from: 'alerts@yourdomain.com'
+  # smtp_auth_username: 'alerts@yourdomain.com'
+  # smtp_auth_password: 'your-password'
+  # smtp_require_tls: true
+
+# Alert routing
+route:
+  group_by: ['alertname', 'cluster', 'service']
+  group_wait: 10s
+  group_interval: 10s
+  repeat_interval: 12h
+  receiver: 'default'
+
+  routes:
+    # Critical alerts - immediate notification
+    - match:
+        severity: critical
+      receiver: 'critical'
+      repeat_interval: 5m
+
+    # Warning alerts - less frequent
+    - match:
+        severity: warning
+      receiver: 'warning'
+      repeat_interval: 1h
+
+# Receivers (notification channels)
+receivers:
+  - name: 'default'
+    # Default: write to logs only
+    # Add webhook_configs, email_configs, slack_configs here
+
+  - name: 'critical'
+    # CRITICAL alerts - configure multiple channels for redundancy
+    # Example: Telegram bot
+    # webhook_configs:
+    #   - url: 'http://telegram_bot:8001/internal/alert'
+    #     send_resolved: true
+
+    # Example: Email
+    # email_configs:
+    #   - to: 'admin@yourdomain.com'
+    #     headers:
+    #       Subject: '[CRITICAL] K101 Alert'
+
+    # Example: Slack
+    # slack_configs:
+    #   - api_url: 'https://hooks.slack.com/services/YOUR/SLACK/WEBHOOK'
+    #     channel: '#alerts-critical'
+    #     title: 'K101 Critical Alert'
+
+  - name: 'warning'
+    # WARNING alerts
+    # webhook_configs:
+    #   - url: 'http://telegram_bot:8001/internal/alert'
+    #     send_resolved: false
+
+# Inhibition rules (suppress alerts)
+inhibit_rules:
+  # Suppress warning if critical alert for same service
+  - source_match:
+      severity: 'critical'
+    target_match:
+      severity: 'warning'
+    equal: ['alertname', 'service']
+
+  # Suppress duplicate container alerts
+  - source_match:
+      alertname: 'ContainerDown'
+    target_match:
+      alertname: 'ContainerHighMemory'
+    equal: ['container']

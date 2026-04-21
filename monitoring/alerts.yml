@@ -1,0 +1,279 @@
+# ============================================
+# K101 Alerting Rules
+# ============================================
+
+groups:
+  # ============================================
+  # System Resources Alerts
+  # ============================================
+  - name: system_resources
+    interval: 30s
+    rules:
+      # Disk Usage
+      - alert: DiskSpaceWarning
+        expr: (node_filesystem_avail_bytes{mountpoint=~"/mnt/.*"} / node_filesystem_size_bytes{mountpoint=~"/mnt/.*"}) * 100 < 15
+        for: 5m
+        labels:
+          severity: warning
+          category: system
+        annotations:
+          summary: "Disk space warning on {{ $labels.mountpoint }}"
+          description: "Disk usage is above 85% ({{ $value | humanize }}% free) on {{ $labels.mountpoint }}"
+
+      - alert: DiskSpaceCritical
+        expr: (node_filesystem_avail_bytes{mountpoint=~"/mnt/.*"} / node_filesystem_size_bytes{mountpoint=~"/mnt/.*"}) * 100 < 10
+        for: 2m
+        labels:
+          severity: critical
+          category: system
+        annotations:
+          summary: "CRITICAL: Disk space on {{ $labels.mountpoint }}"
+          description: "Disk usage is above 90% ({{ $value | humanize }}% free) on {{ $labels.mountpoint }}"
+
+      # RAM Usage
+      - alert: HighMemoryUsage
+        expr: (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) * 100 < 25
+        for: 5m
+        labels:
+          severity: warning
+          category: system
+        annotations:
+          summary: "High memory usage on server"
+          description: "Memory usage is above 75% ({{ $value | humanize }}% available)"
+
+      - alert: CriticalMemoryUsage
+        expr: (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) * 100 < 10
+        for: 2m
+        labels:
+          severity: critical
+          category: system
+        annotations:
+          summary: "CRITICAL: Memory usage"
+          description: "Memory usage is above 90% ({{ $value | humanize }}% available)"
+
+      # CPU Usage
+      - alert: HighCPUUsage
+        expr: 100 - (avg by (instance) (irate(node_cpu_seconds_total{mode="idle"}[5m])) * 100) > 80
+        for: 5m
+        labels:
+          severity: warning
+          category: system
+        annotations:
+          summary: "High CPU usage"
+          description: "CPU usage is above 80% ({{ $value | humanize }}%)"
+
+      - alert: CriticalCPUUsage
+        expr: 100 - (avg by (instance) (irate(node_cpu_seconds_total{mode="idle"}[2m])) * 100) > 95
+        for: 2m
+        labels:
+          severity: critical
+          category: system
+        annotations:
+          summary: "CRITICAL: CPU usage"
+          description: "CPU usage is above 95% ({{ $value | humanize }}%)"
+
+  # ============================================
+  # OpenSearch Alerts
+  # ============================================
+  - name: opensearch
+    interval: 30s
+    rules:
+      - alert: OpenSearchClusterYellow
+        expr: elasticsearch_cluster_health_status{color="yellow"} == 1
+        for: 5m
+        labels:
+          severity: warning
+          category: opensearch
+        annotations:
+          summary: "OpenSearch cluster status YELLOW"
+          description: "OpenSearch cluster is in YELLOW state (some replicas unavailable)"
+
+      - alert: OpenSearchClusterRed
+        expr: elasticsearch_cluster_health_status{color="red"} == 1
+        for: 1m
+        labels:
+          severity: critical
+          category: opensearch
+        annotations:
+          summary: "CRITICAL: OpenSearch cluster status RED"
+          description: "OpenSearch cluster is in RED state (data loss risk!)"
+
+      - alert: OpenSearchHighJVMMemory
+        expr: elasticsearch_jvm_memory_used_bytes{area="heap"} / elasticsearch_jvm_memory_max_bytes{area="heap"} > 0.9
+        for: 5m
+        labels:
+          severity: warning
+          category: opensearch
+        annotations:
+          summary: "OpenSearch high JVM heap usage"
+          description: "JVM heap usage is above 90% ({{ $value | humanizePercentage }})"
+
+      - alert: OpenSearchSlowIndexing
+        expr: rate(elasticsearch_indices_indexing_index_total[5m]) < 10
+        for: 10m
+        labels:
+          severity: warning
+          category: opensearch
+        annotations:
+          summary: "OpenSearch slow indexing rate"
+          description: "Indexing rate dropped below 10 docs/sec ({{ $value | humanize }} docs/sec)"
+
+  # ============================================
+  # PostgreSQL Alerts
+  # ============================================
+  - name: postgresql
+    interval: 30s
+    rules:
+      - alert: PostgreSQLDown
+        expr: pg_up == 0
+        for: 1m
+        labels:
+          severity: critical
+          category: postgres
+        annotations:
+          summary: "CRITICAL: PostgreSQL is down"
+          description: "PostgreSQL instance is not reachable"
+
+      - alert: PostgreSQLTooManyConnections
+        expr: sum by (instance) (pg_stat_activity_count) > 80
+        for: 5m
+        labels:
+          severity: warning
+          category: postgres
+        annotations:
+          summary: "PostgreSQL too many connections"
+          description: "Too many connections to PostgreSQL ({{ $value }} connections)"
+
+      - alert: PostgreSQLSlowQueries
+        expr: rate(pg_stat_activity_max_tx_duration[5m]) > 60
+        for: 5m
+        labels:
+          severity: warning
+          category: postgres
+        annotations:
+          summary: "PostgreSQL slow queries detected"
+          description: "Queries taking longer than 60 seconds detected"
+
+  # ============================================
+  # Redis Alerts
+  # ============================================
+  - name: redis
+    interval: 30s
+    rules:
+      - alert: RedisDown
+        expr: redis_up == 0
+        for: 1m
+        labels:
+          severity: critical
+          category: redis
+        annotations:
+          summary: "CRITICAL: Redis is down"
+          description: "Redis instance is not reachable"
+
+      - alert: RedisHighMemoryUsage
+        expr: redis_memory_used_bytes / redis_memory_max_bytes > 0.9
+        for: 5m
+        labels:
+          severity: warning
+          category: redis
+        annotations:
+          summary: "Redis high memory usage"
+          description: "Redis memory usage above 90% ({{ $value | humanizePercentage }})"
+
+  # ============================================
+  # Celery Alerts
+  # ============================================
+  - name: celery
+    interval: 30s
+    rules:
+      - alert: CeleryLargeQueue
+        expr: celery_queue_length > 1000
+        for: 10m
+        labels:
+          severity: warning
+          category: celery
+        annotations:
+          summary: "Large Celery queue detected"
+          description: "Celery queue has {{ $value }} tasks waiting (threshold: 1000)"
+
+      - alert: CeleryHighFailureRate
+        expr: rate(celery_task_failed_total[5m]) / rate(celery_task_total[5m]) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+          category: celery
+        annotations:
+          summary: "High Celery task failure rate"
+          description: "Task failure rate is {{ $value | humanizePercentage }} (threshold: 5%)"
+
+      - alert: CeleryNoActiveWorkers
+        expr: celery_workers == 0
+        for: 2m
+        labels:
+          severity: critical
+          category: celery
+        annotations:
+          summary: "CRITICAL: No active Celery workers"
+          description: "All Celery workers are down or unreachable"
+
+  # ============================================
+  # API Alerts
+  # ============================================
+  - name: api
+    interval: 30s
+    rules:
+      - alert: HighAPIErrorRate
+        expr: sum(rate(http_requests_total{status=~"5.."}[5m])) / sum(rate(http_requests_total[5m])) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+          category: api
+        annotations:
+          summary: "High API error rate"
+          description: "API error rate is {{ $value | humanizePercentage }} (threshold: 5%)"
+
+      - alert: SlowAPIResponses
+        expr: histogram_quantile(0.95, rate(http_request_duration_seconds_bucket[5m])) > 5
+        for: 5m
+        labels:
+          severity: warning
+          category: api
+        annotations:
+          summary: "Slow API responses (p95)"
+          description: "95th percentile response time is {{ $value | humanizeDuration }} (threshold: 5s)"
+
+  # ============================================
+  # Docker Container Alerts
+  # ============================================
+  - name: docker
+    interval: 30s
+    rules:
+      - alert: ContainerDown
+        expr: time() - container_last_seen{name=~"web_api|gateway|parser|admin|celery.*|telegram_bot"} > 60
+        for: 2m
+        labels:
+          severity: critical
+          category: docker
+        annotations:
+          summary: "CRITICAL: Container {{ $labels.name }} is down"
+          description: "Container {{ $labels.name }} has not been seen for {{ $value | humanizeDuration }}"
+
+      - alert: ContainerHighMemory
+        expr: container_memory_usage_bytes{name=~"web_api|gateway|parser|admin"} / container_spec_memory_limit_bytes{name=~"web_api|gateway|parser|admin"} > 0.9
+        for: 5m
+        labels:
+          severity: warning
+          category: docker
+        annotations:
+          summary: "Container {{ $labels.name }} high memory usage"
+          description: "Container memory usage is {{ $value | humanizePercentage }} of limit"
+
+      - alert: ContainerRestartLoop
+        expr: rate(container_restart_count[15m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+          category: docker
+        annotations:
+          summary: "Container {{ $labels.name }} in restart loop"
+          description: "Container has restarted {{ $value }} times in last 15 minutes"

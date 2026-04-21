@@ -1,0 +1,73 @@
+# FastAPI and ASGI server
+fastapi==0.116.2
+uvicorn[standard]==0.35.0
+pydantic==2.11.7
+pydantic-settings==2.10.1
+python-multipart==0.0.20
+
+# Database
+sqlalchemy==2.0.25
+asyncpg==0.30.0
+aiosqlite==0.20.0
+alembic==1.13.1
+psycopg2-binary
+
+# Authentication and security
+python-jose[cryptography]>=3.3.0
+passlib[bcrypt]==1.7.4
+bcrypt==4.0.1
+PyJWT==2.10.1
+
+# HTTP client
+httpx==0.28.1
+aiohttp>=3.11.12
+
+# Encoding detection
+chardet>=5.0.0
+
+# PDF export
+reportlab>=4.2.0
+
+# DOCX export
+python-docx>=1.1.0
+
+# Data processing (Excel preview)
+pandas==2.3.2
+openpyxl>=3.1.0
+xlrd>=2.0.1
+lxml>=5.0.0
+
+# AWS S3 / MinIO
+aioboto3==13.3.0
+
+# OpenSearch
+opensearch-py[async]==3.0.0
+
+# Email
+aiosmtplib==3.0.2
+email-validator==2.3.0
+
+# Phone number validation
+phonenumbers==9.0.13
+
+# Logging and monitoring
+python-json-logger==2.0.7
+
+# Task queue client
+celery==5.5.3
+
+# Redis (progress cache)
+redis==6.4.0
+
+# Environment variables
+python-dotenv==1.1.1
+
+# Testing (dev dependencies)
+pytest==8.3.4
+pytest-asyncio==0.24.0
+pytest-cov==6.0.0
+pytest-mock==3.14.0
+Faker==33.1.0
+freezegun==1.5.1
+coverage[toml]==7.6.9
+sqlalchemy-utils==0.41.2

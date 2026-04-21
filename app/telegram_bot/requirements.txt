@@ -1,0 +1,56 @@
+# Core Telegram Bot
+aiogram==3.22.0
+aiogram-dialog==2.4.0
+
+# FastAPI for webhooks (if needed)
+fastapi==0.116.2
+uvicorn[standard]==0.35.0
+pydantic==2.11.7
+pydantic-settings==2.10.1
+
+# Database
+sqlalchemy==2.0.43
+asyncpg==0.30.0
+alembic==1.13.1
+
+# HTTP client
+httpx==0.28.1
+aiohttp==3.12.15
+aiohttp-socks==0.10.1  # SOCKS4/5 proxy support for aiogram
+
+# Phone number validation
+phonenumbers==9.0.13
+
+# Data processing (for Excel/CSV parsing in bot)
+pandas==2.3.2
+openpyxl==3.1.5
+xlrd==2.0.2
+pyxlsb==1.0.10
+
+# OpenSearch client (if bot needs direct access)
+opensearch-py[async]==3.0.0
+
+# Environment variables
+python-dotenv==1.1.1
+
+# Email validation
+email-validator==2.3.0
+
+# Caching
+cachetools==5.5.2
+
+# Rich text formatting (for logging/debugging)
+rich==14.1.0
+rich-toolkit==0.15.1
+
+# Markdown parsing
+markdown-it-py==4.0.0
+
+# Magic filter for aiogram
+magic-filter==1.0.12
+
+# Testing (dev dependencies)
+pytest==8.3.4
+pytest-asyncio==0.24.0
+pytest-mock==3.14.0
+Faker==33.1.0

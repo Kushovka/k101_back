@@ -1,0 +1,50 @@
+# Core FastAPI with templates
+fastapi==0.116.2
+uvicorn[standard]==0.35.0
+jinja2==3.1.6
+python-multipart==0.0.20
+pydantic==2.11.7
+pydantic-settings==2.10.1
+
+# HTTP client for Gateway communication
+httpx==0.28.1
+
+# Database (for admin panel direct DB access)
+sqlalchemy==2.0.43
+asyncpg==0.30.0
+alembic==1.13.1
+
+# OpenSearch client (for CorrectionService - imported via web_api)
+opensearch-py[async]==3.0.0
+
+# Redis (needed for parsing_queue_service imported via web_api)
+redis==6.4.0
+
+# Authentication (needed for UserService from web_api)
+python-jose[cryptography]>=3.3.0
+passlib[bcrypt]==1.7.4
+bcrypt==4.0.1
+
+# Environment variables
+python-dotenv==1.1.1
+
+# Phone number validation (needed for web_api utils)
+phonenumbers==9.0.13
+
+# Email support (needed for web_api services)
+aiosmtplib==3.0.2
+email-validator==2.3.0
+
+# Logging
+python-json-logger==2.0.7
+
+# Testing (dev dependencies)
+pytest==8.3.4
+pytest-asyncio==0.24.0
+pytest-cov==6.0.0
+pytest-mock==3.14.0
+Faker==33.1.0
+respx==0.21.1
+coverage[toml]==7.6.9
+sqlalchemy-utils==0.41.2
+

@@ -1,0 +1,32 @@
+# Core FastAPI dependencies
+fastapi==0.116.2
+uvicorn[standard]==0.35.0
+pydantic==2.11.7
+pydantic-settings==2.10.1
+python-multipart==0.0.20
+
+# Templates
+jinja2==3.1.6
+
+# OpenSearch client
+opensearch-py[async]==3.0.0
+
+# HTTP client (for Parser communication)
+httpx==0.28.1
+
+# Database (PostgreSQL for metadata)
+asyncpg==0.30.0
+SQLAlchemy>=2.0
+psycopg2-binary==2.9.10  # Required by parser.value_tracker
+
+# Environment
+python-dotenv==1.1.1
+
+# Testing (dev dependencies)
+pytest==8.3.4
+pytest-asyncio==0.24.0
+pytest-cov==6.0.0
+pytest-mock==3.14.0
+Faker==33.1.0
+respx==0.21.1
+coverage[toml]==7.6.9

@@ -1,0 +1,495 @@
+services:
+  # 🔹 CORS Proxy для Web API
+  web_api_proxy:
+    build: ./app/cors_proxy
+    container_name: web_api_proxy
+    ports:
+      - "18100:8100"
+    command: uvicorn web_api_proxy:app --host 0.0.0.0 --port 8100
+    depends_on:
+      - web_api
+    restart: unless-stopped
+    mem_limit: 512m
+    mem_reservation: 256m
+
+  # 🔹 CORS Proxy для Admin API
+  admin_proxy:
+    build: ./app/cors_proxy
+    container_name: admin_proxy
+    ports:
+      - "18101:8101"
+    command: uvicorn admin_proxy:app --host 0.0.0.0 --port 8101
+    depends_on:
+      - admin
+    restart: unless-stopped
+
+  admin:
+    build:
+      context: ./app
+      dockerfile: admin/Dockerfile
+    ports:
+      - "18001:8000"
+    depends_on:
+      gateway:
+        condition: service_healthy
+      opensearch:
+        condition: service_started
+    env_file:
+      - .env
+    environment:
+      - OPENSEARCH_HOST=opensearch
+      - OPENSEARCH_PORT=9200
+    volumes:
+      - /mnt:/mnt
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=5)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    restart: unless-stopped
+
+  # 🔹 API Gateway
+  gateway:
+    build:
+      context: ./app
+      dockerfile: gateway/Dockerfile
+    ports:
+      - "18000:8000"
+    depends_on:
+      parser:
+        condition: service_healthy
+      opensearch:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      - PARSER_URL=http://parser:8000
+      - OLLAMA_URL=http://ollama:11434
+      - LLM_MODEL=gemma3:4b
+    volumes:
+      - temp_data:/tmp
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=5)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    restart: unless-stopped
+
+  # 🔹 Web API (JWT Authentication + User Management)
+  web_api:
+    build: ./app/web_api
+    ports:
+      - "18003:8003"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      webapi_db_init:
+        condition: service_completed_successfully
+      webapi_migrations:
+        condition: service_completed_successfully
+      gateway:
+        condition: service_healthy
+      ollama:
+        condition: service_started
+      redis:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      - DB_URL_ASYNC=postgresql+asyncpg://postgres:postgres@postgres:5432/k101_db
+      - GATEWAY_URL=http://gateway:8000
+      - OLLAMA_URL=http://ollama:11434
+      - LLM_MODEL=gemma3:4b
+      - REDIS_URL=redis://redis:6379/0
+    volumes:
+      - /mnt:/mnt
+    restart: unless-stopped
+
+  # 🔹 Парсер (FastAPI + Celery)
+  parser:
+    build: ./app/parser
+    ports:
+      - "18002:8000"
+    depends_on:
+      opensearch:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      opensearch_init:
+        condition: service_completed_successfully
+      entities_index_init:
+        condition: service_completed_successfully
+    env_file:
+      - .env
+    environment:
+      - REDIS_URL=redis://redis:6379/0
+      - OPENSEARCH_HOST=opensearch
+      - OPENSEARCH_PORT=9200
+      - DATABASE_URL=postgresql://postgres:postgres@postgres:5432/k101_db
+      - SSD_CACHE_DIR=/app/ssd_cache
+      - SKIP_DUPLICATES_IN_PARSED_FILES=True
+      - PARSE_ALL_ROWS=False
+    volumes:
+      - failed_files:/app/failed_files
+      - temp_data:/tmp
+      - ssd_cache:/app/ssd_cache
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=10)"]
+      interval: 15s
+      timeout: 10s  # Увеличен с 5s до 10s - импорт модулей занимает время
+      retries: 3
+      start_period: 45s  # Увеличен start_period для медленного старта
+    restart: unless-stopped
+    command: uvicorn main:app --host 0.0.0.0 --port 8000
+
+  # 🔹 Инициализация Web API БД (запускается один раз)
+  webapi_db_init:
+    build: ./app/web_api
+    command: python init_db.py
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      - DB_URL_ASYNC=postgresql+asyncpg://postgres:postgres@postgres:5432/k101_db
+    restart: "no"  # Запускается только один раз
+
+  # 🔹 Применение миграций Web API БД (запускается один раз после init)
+  webapi_migrations:
+    build: ./app/web_api
+    command: python run_migrations.py
+    depends_on:
+      webapi_db_init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      - DB_URL=postgresql://postgres:postgres@postgres:5432/k101_db
+      - DB_URL_ASYNC=postgresql+asyncpg://postgres:postgres@postgres:5432/k101_db
+    restart: "no"  # Запускается только один раз
+
+  # 🔹 Инициализация OpenSearch parsed_files индекса
+  opensearch_init:
+    build: ./app/parser
+    command: python init_opensearch.py
+    depends_on:
+      opensearch:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      - OPENSEARCH_HOST=opensearch
+      - OPENSEARCH_PORT=9200
+    restart: "no"  # Запускается только один раз
+
+  # 🔹 Инициализация OpenSearch entities индекса (Phase 2)
+  # ВАЖНО: Этот сервис ТОЛЬКО создает индекс если его нет.
+  # Для пересоздания индекса (после изменения схемы) используй:
+  #   docker-compose run --rm entities_index_init python init_entities_index.py recreate
+  # Для reindex всех данных используй:
+  #   docker-compose exec parser python reindex_entities.py --clear
+  entities_index_init:
+    build: ./app/parser
+    command: python init_entities_index.py
+    depends_on:
+      opensearch:
+        condition: service_healthy
+      opensearch_init:
+        condition: service_completed_successfully
+    env_file:
+      - .env
+    environment:
+      - OPENSEARCH_HOST=opensearch
+      - OPENSEARCH_PORT=9200
+    restart: "no"  # Запускается только один раз при первом старте
+
+  # 🔹 Celery worker (отдельный контейнер, но использует тот же код, что parser)
+  celery_worker:
+    build:
+      context: ./app/parser
+      dockerfile: Dockerfile.celery
+    env_file:
+      - .env
+    environment:
+      - REDIS_URL=redis://redis:6379/0
+      - OPENSEARCH_HOST=opensearch
+      - OPENSEARCH_PORT=9200
+      - DATABASE_URL=postgresql://postgres:postgres@postgres:5432/k101_db
+      - SSD_CACHE_DIR=/app/ssd_cache
+      - SKIP_DUPLICATES_IN_PARSED_FILES=True
+      - PARSE_ALL_ROWS=False
+      - AUTO_EXTRACT_ENTITIES=False
+      - CELERY_WORKER_CONCURRENCY=3
+      - BULK_BATCH_SIZE=10000
+    volumes:
+      - failed_files:/app/failed_files
+      - temp_data:/tmp
+      - ssd_cache:/app/ssd_cache
+    depends_on:
+      redis:
+        condition: service_healthy
+      opensearch:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      opensearch_init:
+        condition: service_completed_successfully
+      entities_index_init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  # 🔹 Auto Import (автоматический импорт из MinIO) — ВЫКЛЮЧЕН
+  # 🔹 MinIO Cleanup (автоматическая очистка старых файлов)
+  minio_cleanup:
+    build: ./app/parser
+    command: python /app/minio_cleanup_service.py
+    env_file:
+      - .env
+    environment:
+      - MINIO_URL=http://minio:9000
+      - MINIO_ACCESS_KEY=minioadmin
+      - MINIO_SECRET_KEY=minioadmin123
+      - MINIO_BUCKET=raw-files
+      - DATABASE_URL=postgresql://postgres:postgres@postgres:5432/k101_db
+      - CLEANUP_CHECK_INTERVAL=3600
+      - CLEANUP_DISK_THRESHOLD_PERCENT=10
+      - MINIO_RETENTION_DAYS=30
+      - CLEANUP_DISK_CHECK_PATH=/mnt/minio_data
+    volumes:
+      - minio_data:/mnt/minio_data:ro
+    depends_on:
+      minio:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+    profiles:
+      - cleanup
+
+  # 🔹 Redis (брокер и бекенд для Celery)
+  redis:
+    image: redis:7
+    container_name: redis
+    ports:
+      - "16379:6379"
+    volumes:
+      - redis_data:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # 🔹 OpenSearch
+  opensearch:
+    image: opensearchproject/opensearch:2.9.0
+    container_name: opensearch
+    restart: unless-stopped
+    environment:
+    - discovery.type=single-node
+    - OPENSEARCH_JAVA_OPTS=-Xms10g -Xmx10g
+    - plugins.security.disabled=true
+    - path.data=/usr/share/opensearch/data,/usr/share/opensearch/data2
+    - path.repo=/usr/share/opensearch/snapshots
+    # Настройки для больших индексов при ограниченной RAM
+    - indices.breaker.total.limit=80%
+    - indices.breaker.request.limit=40%
+    - indices.breaker.fielddata.limit=30%
+    - indices.query.bool.max_clause_count=4096
+    - indices.memory.index_buffer_size=20%
+    # Write thread pool — увеличенная очередь для bulk операций
+    - thread_pool.write.queue_size=1000
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    deploy:
+      resources:
+        limits:
+          memory: 15G
+        reservations:
+          memory: 8G
+    ports:
+      - "19200:9200"
+    volumes:
+      - opensearch_data:/usr/share/opensearch/data
+      - opensearch_data2:/usr/share/opensearch/data2
+      - opensearch_snapshots:/usr/share/opensearch/snapshots
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:9200/_cluster/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # 🔹 OpenSearch Dashboards
+  opensearch-dashboards:
+    image: opensearchproject/opensearch-dashboards:2.9.0
+    container_name: opensearch-dashboards
+    restart: unless-stopped
+    ports:
+      - "15601:5601"
+    environment:
+      OPENSEARCH_HOSTS: '["http://opensearch:9200"]'
+    depends_on:
+      - opensearch
+
+  # 🔹 PostgreSQL
+  postgres:
+    image: postgres:16
+    container_name: postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: k101_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "15432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d k101_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # 🔹 Web-интерфейс для PostgreSQL
+  pgadmin:
+    image: dpage/pgadmin4
+    restart: unless-stopped
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@example.com
+      PGADMIN_DEFAULT_PASSWORD: admin
+    ports:
+      - "15050:80"
+    depends_on:
+      - postgres
+
+  # 🔹 Ollama (LLM сервер)
+  ollama:
+    image: ollama/ollama:latest
+    container_name: ollama
+    environment:
+      - OLLAMA_HOST=0.0.0.0
+      - OLLAMA_PORT=11434
+    ports:
+      - "11435:11434"
+    volumes:
+      - ./models:/root/.ollama/models
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    restart: unless-stopped
+
+  # 🔹 MinIO (S3-compatible storage для исходных файлов)
+  minio:
+    image: minio/minio:latest
+    container_name: minio
+    ports:
+      - "19000:9000"      # S3 API
+      - "19001:9001"      # Console UI
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin123
+      MINIO_DOMAIN: minio
+    volumes:
+      - minio_data:/data
+    command: server /data --console-address ":9001"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # 🔹 Telegram Bot
+  telegram_bot:
+    build: ./app/telegram_bot
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "8001:8001"  # Internal API port
+    env_file:
+      - .env
+    environment:
+    - DATABASE_URL=postgresql+asyncpg://postgres:postgres@postgres:5432/k101_db
+    - INTERNAL_API_PORT=8001
+    restart: unless-stopped
+
+volumes:
+  # 🚀 SSD для парсинга (быстрый доступ к файлам)
+  ssd_cache:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/ssd/k101_cache/ssd_cache
+
+  # 🚀 SSD для OpenSearch индексов (быстрая индексация и поиск)
+  opensearch_data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/ssd2/k101_data/opensearch_data_main
+  # 🚀 SSD2 для OpenSearch индексов (второй диск, новые шарды)
+  opensearch_data2:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/ssd2/k101_data/opensearch_data
+  opensearch_snapshots:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/hdd/k101_data/opensearch_snapshots
+  redis_data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/hdd/k101_data/redis_data
+  failed_files:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/hdd/k101_data/failed_files
+  pg_data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/hdd/k101_data/pg_data
+  ollama:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/hdd/k101_data/ollama
+  temp_data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/hdd/k101_data/temp_data
+  minio_data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/hdd/k101_data/minio_data

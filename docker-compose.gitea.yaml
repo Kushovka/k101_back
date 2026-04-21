@@ -1,0 +1,101 @@
+# ============================================
+# Gitea — Self-hosted Git
+# ============================================
+# Запуск вместе с основным стеком:
+#   docker compose -f docker-compose.production.yaml -f docker-compose.gitea.yaml up -d
+#
+# Или добавить в systemd unit (ExecStart):
+#   /usr/bin/docker compose \
+#     -f docker-compose.production.yaml \
+#     -f docker-compose.gitea.yaml \
+#     up -d --remove-orphans
+# ============================================
+
+services:
+  gitea:
+    image: gitea/gitea:1.22-rootless
+    container_name: gitea
+    restart: always
+    environment:
+      # Базовые настройки
+      - USER_UID=1000
+      - USER_GID=1000
+
+      # Сервер
+      - GITEA__server__DOMAIN=${SERVER_DOMAIN}
+      - GITEA__server__ROOT_URL=https://git.${SERVER_DOMAIN}
+      - GITEA__server__HTTP_PORT=3000
+      - GITEA__server__SSH_DOMAIN=${SERVER_DOMAIN}
+      - GITEA__server__SSH_PORT=2222        # порт снаружи (host)
+      - GITEA__server__SSH_LISTEN_PORT=22   # порт внутри контейнера
+      - GITEA__server__DISABLE_SSH=false
+      - GITEA__server__START_SSH_SERVER=true
+
+      # Безопасность — регистрация закрыта, только admin создаёт пользователей
+      - GITEA__service__DISABLE_REGISTRATION=true
+      - GITEA__service__REQUIRE_SIGNIN_VIEW=true
+      - GITEA__service__NO_REPLY_ADDRESS=noreply@${SERVER_DOMAIN}
+
+      # БД — SQLite (для 2 человек достаточно)
+      - GITEA__database__DB_TYPE=sqlite3
+      - GITEA__database__PATH=/var/lib/gitea/data/gitea.db
+
+      # Логи
+      - GITEA__log__LEVEL=Warn
+      - GITEA__log__MODE=console
+
+      # Производительность (ограничено — не основная нагрузка)
+      - GITEA__cache__ENABLED=true
+      - GITEA__cache__ADAPTER=memory
+      - GITEA__cache__INTERVAL=60
+
+      # Безопасность сессий
+      - GITEA__security__SECRET_KEY=${GITEA_SECRET_KEY}
+      - GITEA__security__INTERNAL_TOKEN=${GITEA_INTERNAL_TOKEN}
+      - GITEA__security__INSTALL_LOCK=true
+
+      # Отключить лишнее
+      - GITEA__other__SHOW_FOOTER_VERSION=false
+      - GITEA__metrics__ENABLED=false
+
+    ports:
+      - "2222:22"   # SSH для git push (git@server:org/repo.git)
+      # Веб-интерфейс НЕ экспонируем — только через Nginx
+    volumes:
+      - gitea_data:/var/lib/gitea
+      - gitea_config:/etc/gitea
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/-/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: '1'
+        reservations:
+          memory: 128M
+    networks:
+      - backend
+
+volumes:
+  gitea_data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/ssd/k101/gitea_data
+
+  gitea_config:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /mnt/ssd/k101/gitea_config
+
+networks:
+  backend:
+    external: true
+    name: k101_backend
